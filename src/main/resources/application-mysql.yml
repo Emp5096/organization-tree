@@ -1,0 +1,12 @@
+demo:
+  database-dialect: MYSQL
+
+spring:
+  datasource:
+    url: jdbc:mysql://localhost:3306/org_tree_demo?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    username: ${MYSQL_USERNAME:root}
+    password: ${MYSQL_PASSWORD:}
+  sql:
+    init:
+      mode: never

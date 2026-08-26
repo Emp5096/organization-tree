@@ -1,0 +1,213 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.organizationtree.mapper.BusinessReportMapper">
+
+    <sql id="metricFilter">
+        <if test="metricType != null and metricType != ''">
+            AND b.metric_type = #{metricType}
+        </if>
+    </sql>
+
+    <!--
+        方案一：Java 已经算好“所选机构后代 ∩ 用户授权范围”，SQL 只负责 IN + 聚合。
+        机构很多时 IN 会变长，这是该方案的主要边界。
+    -->
+    <select id="aggregateByOrgCodes"
+            resultType="com.example.organizationtree.domain.MetricSummary">
+        SELECT
+            b.metric_type AS metric_type,
+            COUNT(*) AS business_count,
+            COALESCE(SUM(b.amount), 0) AS total_amount
+        FROM business_record b
+        WHERE b.bank_id = #{bankId}
+          AND b.org_code IN
+          <foreach collection="orgCodes"
+                   item="orgCode"
+                   open="("
+                   separator=","
+                   close=")">
+              #{orgCode}
+          </foreach>
+          AND b.business_date <![CDATA[ >= ]]> #{startDate}
+          AND b.business_date <![CDATA[ < ]]> #{endDateExclusive}
+          <include refid="metricFilter"/>
+        GROUP BY b.metric_type
+        ORDER BY b.metric_type
+    </select>
+
+    <!--
+        方案二：MySQL 8 递归。
+        selected_scope 计算用户选择机构的后代；authorized_scope 计算用户权限；
+        最终通过两次 JOIN 取交集，前端无法通过篡改 orgCode 越权。
+        UNION（去重）是脏数据兜底，写入组织关系时仍应单独做环检测。
+    -->
+    <select id="aggregateByMySqlRecursive"
+            resultType="com.example.organizationtree.domain.MetricSummary">
+        WITH RECURSIVE
+        selected_scope (org_code) AS (
+            SELECT o.org_code
+            FROM bank_org o
+            WHERE o.bank_id = #{bankId}
+              AND o.org_code = #{selectedOrgCode}
+              AND o.status = 1
+
+            UNION
+
+            SELECT child.org_code
+            FROM bank_org child
+            JOIN selected_scope parent
+              ON child.parent_code = parent.org_code
+            WHERE child.bank_id = #{bankId}
+              AND child.status = 1
+        ),
+        authorized_scope (permission_root, org_code, scope_type) AS (
+            SELECT
+                p.org_code,
+                p.org_code,
+                p.scope_type
+            FROM user_org_permission p
+            WHERE p.user_id = #{userId}
+              AND p.bank_id = #{bankId}
+
+            UNION
+
+            SELECT
+                parent.permission_root,
+                child.org_code,
+                parent.scope_type
+            FROM authorized_scope parent
+            JOIN bank_org child
+              ON child.parent_code = parent.org_code
+            WHERE child.bank_id = #{bankId}
+              AND child.status = 1
+              AND parent.scope_type = 'SELF_AND_CHILDREN'
+        ),
+        authorized_org (org_code) AS (
+            SELECT DISTINCT org_code
+            FROM authorized_scope
+        )
+        SELECT
+            b.metric_type AS metric_type,
+            COUNT(*) AS business_count,
+            COALESCE(SUM(b.amount), 0) AS total_amount
+        FROM business_record b
+        JOIN selected_scope selected
+          ON selected.org_code = b.org_code
+        JOIN authorized_org authorized
+          ON authorized.org_code = b.org_code
+        WHERE b.bank_id = #{bankId}
+          AND b.business_date <![CDATA[ >= ]]> #{startDate}
+          AND b.business_date <![CDATA[ < ]]> #{endDateExclusive}
+          <include refid="metricFilter"/>
+        GROUP BY b.metric_type
+        ORDER BY b.metric_type
+    </select>
+
+    <!--
+        方案三：Oracle 层次查询。NOCYCLE 防止查询失控；生产环境还应在写入时校验环。
+    -->
+    <select id="aggregateByOracleConnectBy"
+            resultType="com.example.organizationtree.domain.MetricSummary">
+        WITH selected_scope AS (
+            SELECT o.org_code
+            FROM bank_org o
+            START WITH
+                   o.bank_id = #{bankId}
+               AND o.org_code = #{selectedOrgCode}
+               AND o.status = 1
+            CONNECT BY NOCYCLE
+                   PRIOR o.bank_id = o.bank_id
+               AND PRIOR o.org_code = o.parent_code
+               AND o.status = 1
+        ),
+        authorized_scope AS (
+            SELECT o.org_code
+            FROM bank_org o
+            START WITH
+                   o.bank_id = #{bankId}
+               AND o.status = 1
+               AND o.org_code IN (
+                    SELECT p.org_code
+                    FROM user_org_permission p
+                    WHERE p.user_id = #{userId}
+                      AND p.bank_id = #{bankId}
+                      AND p.scope_type = 'SELF_AND_CHILDREN'
+               )
+            CONNECT BY NOCYCLE
+                   PRIOR o.bank_id = o.bank_id
+               AND PRIOR o.org_code = o.parent_code
+               AND o.status = 1
+
+            UNION
+
+            SELECT p.org_code
+            FROM user_org_permission p
+            WHERE p.user_id = #{userId}
+              AND p.bank_id = #{bankId}
+              AND p.scope_type = 'SELF'
+        )
+        SELECT
+            b.metric_type AS metric_type,
+            COUNT(*) AS business_count,
+            NVL(SUM(b.amount), 0) AS total_amount
+        FROM business_record b
+        JOIN selected_scope selected
+          ON selected.org_code = b.org_code
+        JOIN authorized_scope authorized
+          ON authorized.org_code = b.org_code
+        WHERE b.bank_id = #{bankId}
+          AND b.business_date <![CDATA[ >= ]]> #{startDate}
+          AND b.business_date <![CDATA[ < ]]> #{endDateExclusive}
+          <include refid="metricFilter"/>
+        GROUP BY b.metric_type
+        ORDER BY b.metric_type
+    </select>
+
+    <!--
+        方案四：闭包表。selected_closure 定位所选子树；EXISTS 单独执行权限判断，
+        避免一个机构命中多个授权根时把业务数据重复聚合。
+    -->
+    <select id="aggregateByClosureTable"
+            resultType="com.example.organizationtree.domain.MetricSummary">
+        SELECT
+            b.metric_type AS metric_type,
+            COUNT(*) AS business_count,
+            COALESCE(SUM(b.amount), 0) AS total_amount
+        FROM business_record b
+        JOIN bank_org_closure selected_closure
+          ON selected_closure.bank_id = b.bank_id
+         AND selected_closure.descendant_code = b.org_code
+         AND selected_closure.ancestor_code = #{selectedOrgCode}
+        WHERE b.bank_id = #{bankId}
+          AND b.business_date <![CDATA[ >= ]]> #{startDate}
+          AND b.business_date <![CDATA[ < ]]> #{endDateExclusive}
+          <include refid="metricFilter"/>
+          AND EXISTS (
+              SELECT 1
+              FROM user_org_permission p
+              WHERE p.user_id = #{userId}
+                AND p.bank_id = b.bank_id
+                AND (
+                    (
+                        p.scope_type = 'SELF'
+                        AND p.org_code = b.org_code
+                    )
+                    OR
+                    (
+                        p.scope_type = 'SELF_AND_CHILDREN'
+                        AND EXISTS (
+                            SELECT 1
+                            FROM bank_org_closure permission_closure
+                            WHERE permission_closure.bank_id = b.bank_id
+                              AND permission_closure.ancestor_code = p.org_code
+                              AND permission_closure.descendant_code = b.org_code
+                        )
+                    )
+                )
+          )
+        GROUP BY b.metric_type
+        ORDER BY b.metric_type
+    </select>
+</mapper>

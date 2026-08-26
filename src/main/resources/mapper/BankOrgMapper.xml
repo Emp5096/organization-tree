@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.organizationtree.mapper.BankOrgMapper">
+
+    <sql id="orgColumns">
+        bank_id,
+        org_code,
+        parent_code,
+        org_name,
+        org_type,
+        sort_no,
+        status
+    </sql>
+
+    <select id="selectAllActive"
+            resultType="com.example.organizationtree.domain.BankOrg">
+        SELECT
+            <include refid="orgColumns"/>
+        FROM bank_org
+        WHERE bank_id = #{bankId}
+          AND status = 1
+        ORDER BY sort_no, org_code
+    </select>
+
+    <!-- 命中 idx_org_parent(bank_id, parent_code, status, sort_no)。 -->
+    <select id="selectDirectChildren"
+            resultType="com.example.organizationtree.domain.BankOrg">
+        SELECT
+            <include refid="orgColumns"/>
+        FROM bank_org
+        WHERE bank_id = #{bankId}
+          AND parent_code = #{parentCode}
+          AND status = 1
+        ORDER BY sort_no, org_code
+    </select>
+
+    <select id="selectByCodes"
+            resultType="com.example.organizationtree.domain.BankOrg">
+        SELECT
+            <include refid="orgColumns"/>
+        FROM bank_org
+        WHERE bank_id = #{bankId}
+          AND status = 1
+          AND org_code IN
+          <foreach collection="orgCodes"
+                   item="orgCode"
+                   open="("
+                   separator=","
+                   close=")">
+              #{orgCode}
+          </foreach>
+        ORDER BY sort_no, org_code
+    </select>
+</mapper>

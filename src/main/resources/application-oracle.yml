@@ -1,0 +1,12 @@
+demo:
+  database-dialect: ORACLE
+
+spring:
+  datasource:
+    url: jdbc:oracle:thin:@//localhost:1521/FREEPDB1
+    driver-class-name: oracle.jdbc.OracleDriver
+    username: ${ORACLE_USERNAME:org_tree_demo}
+    password: ${ORACLE_PASSWORD:}
+  sql:
+    init:
+      mode: never

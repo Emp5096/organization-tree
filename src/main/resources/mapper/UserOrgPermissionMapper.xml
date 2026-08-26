@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.organizationtree.mapper.UserOrgPermissionMapper">
+
+    <select id="selectByUserAndBank"
+            resultType="com.example.organizationtree.domain.UserOrgPermission">
+        SELECT
+            user_id,
+            bank_id,
+            org_code,
+            scope_type
+        FROM user_org_permission
+        WHERE user_id = #{userId}
+          AND bank_id = #{bankId}
+        ORDER BY org_code
+    </select>
+</mapper>
